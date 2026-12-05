@@ -1,0 +1,337 @@
+"use client";
+
+/*
+ * CinematicWorld: one canvas that stays alive for the whole story.
+ * The Director below is the only animation loop: camera, character, lighting, sky and transitions.
+ */
+
+import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
+import * as THREE from "three";
+import { Details } from "./Details";
+import { Lens } from "./Lens";
+import { Grass, Ground, Motes, PALETTES, Range, Road, Sky, skyUniforms, type SkyUniforms } from "./Environment";
+import { WorldContext, type WorldState } from "./kit";
+import { Scenery } from "./Scenery";
+import { PROJECT_SITES, SHOTS, VEILS, frameFor, type Ease, type Frame } from "./shots";
+import type { StoryStore } from "./story";
+
+interface Props {
+  story: StoryStore;
+  veil: RefObject<HTMLDivElement | null>;
+  /** letterbox bars that close in while the camera travels between worlds */
+  bars: RefObject<HTMLDivElement | null>;
+  calm: boolean;
+  light: boolean;
+  /** index of the project whose case study is open */
+  focus: number | null;
+  compact: boolean;
+  onReady: () => void;
+}
+
+const EASES: Record<Ease, (t: number) => number> = {
+  glide: (t) => t * t * (3 - 2 * t),
+  push: (t) => 1 - Math.pow(1 - t, 2.2) * (1 + 0.6 * t),
+  travel: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
+};
+
+const POSES = ["idle", "wave", "point", "cheer"] as const;
+const WHITE = new THREE.Color("#fff4e6");
+
+/** CharacterController: places the illustrated character in the world so it is framed at each waypoint */
+function placeCharacter(frame: Frame, aspect: number, imageAspect: number) {
+  if (!frame.character) return null;
+  const camera = new THREE.PerspectiveCamera(frame.fov, aspect);
+  camera.position.set(...frame.pos);
+  camera.lookAt(...frame.look);
+  const distance = 8;
+  const half = Math.tan(THREE.MathUtils.degToRad(frame.fov / 2)) * distance;
+  const { x, feet, height } = frame.character;
+  let h = height * half * 2;
+  let w = h * imageAspect;
+  const widest = half * aspect * (aspect < 0.95 ? 1.5 : 0.8);
+  if (w > widest) {
+    h *= widest / w;
+    w = widest;
+  }
+  // undo the lens shift so the character lands where the layout expects it
+  const nx = x - 2 * frame.shiftX;
+  const ny = feet + 2 * frame.shiftY;
+  const local = new THREE.Vector3(nx * half * aspect, ny * half + h / 2, -distance);
+  return { position: local.applyQuaternion(camera.quaternion).add(camera.position), quaternion: camera.quaternion.clone(), width: w, height: h };
+}
+
+function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, world }: Props & { uniforms: SkyUniforms; world: WorldState }) {
+  const size = useThree((s) => s.size);
+  const textures = useLoader(THREE.TextureLoader, POSES.map((p) => `/anime/hero-${p}.webp`));
+  const aspect = size.width / size.height;
+
+  const frames = useMemo(() => SHOTS.map((shot) => frameFor(shot, aspect)), [aspect]);
+  const spots = useMemo(
+    () => frames.map((frame, i) => {
+      const pose = SHOTS[i].pose;
+      if (!pose) return null;
+      const image = textures[POSES.indexOf(pose)].image as HTMLImageElement;
+      return placeCharacter(frame, aspect, image.width / image.height);
+    }),
+    [frames, textures, aspect],
+  );
+
+  const announced = useRef(false);
+
+  useEffect(() => {
+    textures.forEach((t) => {
+      // eslint-disable-next-line react-hooks/immutability
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = 8;
+      t.needsUpdate = true;
+    });
+  }, [textures]);
+
+  const hero = useRef<THREE.Mesh>(null);
+  const heroMaterial = useRef<THREE.MeshBasicMaterial>(null);
+  const shadow = useRef<THREE.Mesh>(null);
+  const rim = useRef<THREE.Mesh>(null);
+  const rimMaterial = useRef<THREE.MeshBasicMaterial>(null);
+  const state = useRef({ s: -1, focus: 0, focusIndex: 0, px: 0, py: 0, tx: 0, ty: 0 });
+  const tmp = useMemo(() => ({ pos: new THREE.Vector3(), look: new THREE.Vector3(), a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), colors: [new THREE.Color(), new THREE.Color(), new THREE.Color(), new THREE.Color()] }), []);
+  const lights = useRef<{ hemi: THREE.HemisphereLight | null; sun: THREE.DirectionalLight | null }>({ hemi: null, sun: null });
+  const sky = useRef<THREE.Group>(null);
+
+  useEffect(() => {
+    if (calm || !window.matchMedia("(pointer: fine)").matches) return;
+    const move = (e: PointerEvent) => {
+      state.current.tx = (e.clientX / window.innerWidth) * 2 - 1;
+      state.current.ty = 1 - (e.clientY / window.innerHeight) * 2;
+    };
+    window.addEventListener("pointermove", move, { passive: true });
+    return () => window.removeEventListener("pointermove", move);
+  }, [calm]);
+
+  useFrame(({ camera, scene, clock }, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const st = state.current;
+    const last = SHOTS.length - 1;
+    const target = Math.min(last, Math.max(0, story.shot));
+    // One damped value drives everything, so scrolling back simply replays the path in reverse
+    if (st.s < 0 || calm) st.s = calm ? Math.round(target) : target;
+    else st.s = THREE.MathUtils.damp(st.s, target, 4.2, dt);
+    const i = Math.min(last - 1, Math.floor(st.s));
+    const raw = Math.min(1, Math.max(0, st.s - i));
+    const from = frames[i], to = frames[i + 1], next = SHOTS[i + 1];
+    const t = EASES[next.ease ?? "glide"](raw);
+
+    tmp.a.set(...from.pos);
+    tmp.b.set(...to.pos);
+    if (to.via) {
+      // quadratic curve that passes through the via point halfway
+      tmp.c.set(...to.via).multiplyScalar(2).addScaledVector(tmp.a, -0.5).addScaledVector(tmp.b, -0.5);
+      tmp.pos.copy(tmp.a).multiplyScalar((1 - t) * (1 - t)).addScaledVector(tmp.c, 2 * (1 - t) * t).addScaledVector(tmp.b, t * t);
+    } else tmp.pos.lerpVectors(tmp.a, tmp.b, t);
+    tmp.look.lerpVectors(tmp.a.set(...from.look), tmp.b.set(...to.look), t);
+    // keep looking down the road while travelling between worlds
+    if (to.via) tmp.look.lerp(tmp.c.set(tmp.pos.x, THREE.MathUtils.lerp(from.look[1], to.look[1], t), tmp.pos.z - 30), Math.sin(raw * Math.PI) * 0.75);
+    let fov = THREE.MathUtils.lerp(from.fov, to.fov, t) + (to.via && !calm ? Math.sin(raw * Math.PI) * 7 : 0);
+    let shiftX = THREE.MathUtils.lerp(from.shiftX, to.shiftX, t);
+    let shiftY = THREE.MathUtils.lerp(from.shiftY, to.shiftY, t);
+
+    // Case study: the camera leaves the route and approaches the chosen project
+    if (focus !== null) st.focusIndex = focus;
+    st.focus = calm ? (focus === null ? 0 : 1) : THREE.MathUtils.damp(st.focus, focus === null ? 0 : 1, 3, dt);
+    if (st.focus > 0.001) {
+      const site = PROJECT_SITES[st.focusIndex];
+      const k = EASES.glide(st.focus);
+      tmp.pos.lerp(tmp.c.set(site.subject[0] - site.side * 3, site.subject[1] + 2.5, site.subject[2] + 13), k);
+      tmp.look.lerp(tmp.c.set(...site.subject), k);
+      fov = THREE.MathUtils.lerp(fov, aspect < 0.95 ? 66 : 46, k);
+      shiftX = THREE.MathUtils.lerp(shiftX, aspect < 0.95 ? 0 : 0.2, k);
+      shiftY = THREE.MathUtils.lerp(shiftY, aspect < 0.95 ? -0.22 : 0, k);
+    }
+
+    if (!calm) {
+      st.px = THREE.MathUtils.damp(st.px, st.tx, 3, dt);
+      st.py = THREE.MathUtils.damp(st.py, st.ty, 3, dt);
+      world.time.value += dt;
+      // handheld breathing plus pointer parallax
+      tmp.pos.x += st.px * 0.5 + Math.sin(clock.elapsedTime * 0.31) * 0.16;
+      tmp.pos.y += st.py * 0.25 + Math.sin(clock.elapsedTime * 0.47) * 0.1;
+    }
+
+    const cam = camera as THREE.PerspectiveCamera;
+    cam.position.copy(tmp.pos);
+    cam.lookAt(tmp.look);
+    // a slight bank into sideways moves
+    if (!calm) cam.rotateZ(Math.sin(raw * Math.PI) * THREE.MathUtils.clamp((to.pos[0] - from.pos[0]) * -0.003, -0.05, 0.05));
+    cam.fov = fov;
+    cam.setViewOffset(size.width, size.height, -shiftX * size.width, -shiftY * size.height, size.width, size.height);
+    cam.updateProjectionMatrix();
+
+    // Environment: blend palettes by how far the story is between episodes
+    const episode = THREE.MathUtils.lerp(SHOTS[i].episode, next.episode, EASES.glide(raw));
+    const e = Math.min(PALETTES.length - 2, Math.floor(episode));
+    const k = episode - e;
+    const A = PALETTES[e], B = PALETTES[e + 1];
+    const [top, horizon, sun, mountain] = tmp.colors;
+    top.lerpColors(A.top, B.top, k);
+    horizon.lerpColors(A.horizon, B.horizon, k);
+    sun.lerpColors(A.sun, B.sun, k);
+    mountain.lerpColors(A.mountain, B.mountain, k);
+    if (light) {
+      top.lerp(WHITE, 0.32);
+      horizon.lerp(WHITE, 0.3);
+      mountain.lerp(WHITE, 0.25);
+    }
+    uniforms.uTop.value.copy(top);
+    uniforms.uHorizon.value.copy(horizon);
+    uniforms.uSun.value.copy(sun);
+    uniforms.uMountain.value.copy(mountain);
+    uniforms.uStars.value = light ? 0 : THREE.MathUtils.lerp(A.stars, B.stars, k);
+    uniforms.uClouds.value = THREE.MathUtils.lerp(A.clouds, B.clouds, k);
+    const fog = scene.fog as THREE.Fog;
+    fog.color.copy(horizon).multiplyScalar(0.82);
+    fog.near = 26;
+    fog.far = light ? 150 : 135;
+    if (lights.current.hemi) {
+      lights.current.hemi.color.copy(horizon).lerp(WHITE, 0.45);
+      lights.current.hemi.groundColor.copy(top);
+      lights.current.hemi.intensity = light ? 2 : 1.55;
+    }
+    if (lights.current.sun) lights.current.sun.color.copy(sun);
+    sky.current?.position.set(cam.position.x, 0, cam.position.z);
+
+    // Character: stays framed at waypoints, leaves and re-enters while the camera travels
+    const spotA = spots[i], spotB = spots[i + 1];
+    const mesh = hero.current, material = heroMaterial.current;
+    if (mesh && material) {
+      const arriving = raw > 0.5;
+      const spot = arriving ? spotB : spotA;
+      const pose = SHOTS[arriving ? i + 1 : i].pose;
+      const moving = Math.abs(SHOTS[i].episode - next.episode) > 0 || to.via !== null;
+      const near = arriving ? 1 - raw : raw;
+      let opacity = spot ? 1 - THREE.MathUtils.smoothstep(near, moving ? 0.06 : 0.22, moving ? 0.3 : 0.46) : 0;
+      // between two similar framings the character simply stays and glides
+      if (!moving && spotA && spotB && SHOTS[i].pose === next.pose) opacity = 1;
+      opacity *= 1 - st.focus;
+      mesh.visible = opacity > 0.01 && !!spot && !!pose;
+      if (shadow.current) shadow.current.visible = mesh.visible;
+      if (rim.current) rim.current.visible = mesh.visible;
+      if (mesh.visible && spot && pose) {
+        if (!moving && spotA && spotB && SHOTS[i].pose === next.pose) {
+          mesh.position.lerpVectors(spotA.position, spotB.position, t);
+          mesh.quaternion.slerpQuaternions(spotA.quaternion, spotB.quaternion, t);
+          mesh.scale.set(THREE.MathUtils.lerp(spotA.width, spotB.width, t), THREE.MathUtils.lerp(spotA.height, spotB.height, t), 1);
+        } else {
+          mesh.position.copy(spot.position);
+          mesh.quaternion.copy(spot.quaternion);
+          mesh.scale.set(spot.width, spot.height, 1);
+        }
+        // idle: a slow breath, anchored at the feet
+        const breath = calm ? 0 : Math.sin(clock.elapsedTime * 1.15) * 0.006;
+        mesh.position.addScaledVector(tmp.c.set(0, 1, 0).applyQuaternion(mesh.quaternion), mesh.scale.y * breath * 0.5 - (1 - opacity) * 0.5);
+        mesh.scale.y *= 1 + breath;
+        const texture = textures[POSES.indexOf(pose)];
+        if (material.map !== texture) {
+          material.map = texture;
+          material.needsUpdate = true;
+        }
+        material.opacity = opacity;
+        // the character takes on a little of each world's light, with a coloured rim behind
+        material.color.copy(WHITE).lerp(horizon, light ? 0.06 : 0.16).multiplyScalar(0.94);
+        if (rim.current && rimMaterial.current) {
+          rim.current.position.copy(mesh.position).addScaledVector(tmp.c.set(0.012 * mesh.scale.y, 0.006 * mesh.scale.y, -0.04).applyQuaternion(mesh.quaternion), 1);
+          rim.current.quaternion.copy(mesh.quaternion);
+          rim.current.scale.copy(mesh.scale);
+          if (rimMaterial.current.map !== texture) {
+            rimMaterial.current.map = texture;
+            rimMaterial.current.needsUpdate = true;
+          }
+          rimMaterial.current.color.copy(sun);
+          rimMaterial.current.opacity = opacity * 0.75;
+        }
+        if (shadow.current) {
+          shadow.current.position.copy(mesh.position).addScaledVector(tmp.c.set(0, 1, 0).applyQuaternion(mesh.quaternion), -mesh.scale.y * 0.49);
+          shadow.current.scale.set(mesh.scale.x * 0.42, mesh.scale.x * 0.14, 1);
+          (shadow.current.material as THREE.MeshBasicMaterial).opacity = 0.32 * opacity;
+        }
+      }
+    }
+
+    // SceneTransitionManager: light fills the lens while the camera passes through a threshold
+    if (veil.current) {
+      let strength = 0, color = "";
+      if (!calm && st.focus < 0.1) {
+        for (const v of VEILS) {
+          const s = Math.max(0, 1 - Math.abs(cam.position.z - v.z) / 11);
+          if (s > strength) {
+            strength = s;
+            color = v.color;
+          }
+        }
+      }
+      veil.current.style.opacity = String(Math.min(0.92, strength * strength * 1.15));
+      if (color) veil.current.style.backgroundColor = color;
+    }
+
+    bars.current?.style.setProperty("--cine", calm || !to.via ? "0" : Math.sin(raw * Math.PI).toFixed(3));
+
+    // the world is revealed only once it has really drawn a frame
+    if (!announced.current) {
+      announced.current = true;
+      onReady();
+    }
+
+    world.ticks.forEach((tick) => tick(world.time.value, cam.position.z));
+  });
+
+  return (
+    <>
+      <hemisphereLight ref={(l) => { lights.current.hemi = l; }} />
+      <directionalLight ref={(l) => { lights.current.sun = l; }} position={[18, 26, 12]} intensity={1.7} />
+      <group ref={sky}>
+        <Sky uniforms={uniforms} />
+        <Range uniforms={uniforms} radius={300} depth={0.45} seed={3.1} />
+        <Range uniforms={uniforms} radius={270} depth={0.85} seed={11.7} />
+      </group>
+      <mesh ref={shadow} renderOrder={4}>
+        <circleGeometry args={[1, 32]} />
+        <meshBasicMaterial color="#0a0614" transparent depthWrite={false} />
+      </mesh>
+      <mesh ref={rim} renderOrder={4}>
+        <planeGeometry args={[1, 1]} />
+        <meshBasicMaterial ref={rimMaterial} transparent alphaTest={0.02} depthWrite={false} blending={THREE.AdditiveBlending} fog={false} toneMapped={false} />
+      </mesh>
+      <mesh ref={hero} renderOrder={5}>
+        <planeGeometry args={[1, 1]} />
+        <meshBasicMaterial ref={heroMaterial} transparent alphaTest={0.02} fog={false} toneMapped={false} />
+      </mesh>
+    </>
+  );
+}
+
+export default function CinematicWorld(props: Props) {
+  const world = useMemo<WorldState>(() => ({ ticks: new Set(), time: { value: 0 } }), []);
+  const uniforms = useMemo(skyUniforms, []);
+  const { compact } = props;
+  return (
+    <Canvas
+      flat
+      dpr={compact ? [1, 1.3] : [1, 1.6]}
+      camera={{ position: [0, 8, 36], fov: 56, near: 0.3, far: 620 }}
+      gl={{ antialias: true, powerPreference: "high-performance" }}
+      onCreated={({ scene }) => {
+        scene.fog = new THREE.Fog("#ff9d6e", 26, 135);
+      }}
+    >
+      <WorldContext.Provider value={world}>
+        <Director {...props} uniforms={uniforms} world={world} />
+        <Ground />
+        <Road />
+        <Grass density={compact ? 16 : 46} />
+        <Motes count={compact ? 120 : 300} />
+        <Scenery towers={compact ? 60 : 130} />
+        <Details compact={compact} />
+        {!compact && <Lens light={props.light} calm={props.calm} />}
+      </WorldContext.Provider>
+    </Canvas>
+  );
+}
