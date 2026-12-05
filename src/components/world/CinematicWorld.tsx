@@ -5,8 +5,8 @@
  * The Director below is the only animation loop: camera, character, lighting, sky and transitions.
  */
 
-import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { Details } from "./Details";
 import { Lens, PlainRender } from "./Lens";
@@ -17,6 +17,8 @@ import { Scenery } from "./Scenery";
 import { PROJECT_SITES, SHOTS, VEILS, frameFor, type Ease, type Frame } from "./shots";
 import { spline } from "./spline";
 import type { StoryStore } from "./story";
+import type { Stage } from "@/components/story/useOpening";
+import { POSES, useCharacterArt } from "./useCharacterArt";
 import { useGovernor } from "./useGovernor";
 import { useWarmup } from "./useWarmup";
 
@@ -33,6 +35,10 @@ interface Props {
   /** true while a menu covers the world, so nothing needs to be redrawn */
   paused: boolean;
   onReady: () => void;
+  /** reports each real step of the loading */
+  onStage: (stage: Stage) => void;
+  /** the world cannot be shown on this device */
+  onFail: () => void;
 }
 
 const EASES: Record<Ease, (t: number) => number> = {
@@ -41,7 +47,6 @@ const EASES: Record<Ease, (t: number) => number> = {
   travel: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
 };
 
-const POSES = ["idle", "wave", "point", "cheer"] as const;
 const WHITE = new THREE.Color("#fff4e6");
 const bell = (t: number) => Math.pow(Math.sin(t * Math.PI), 2);
 
@@ -92,35 +97,32 @@ function placeCharacter(frame: Frame, aspect: number, imageAspect: number) {
   return { position: local.applyQuaternion(camera.quaternion).add(camera.position), quaternion: camera.quaternion.clone(), width: w, height: h };
 }
 
-function Director({ onReady, story, veil, bars, calm, light, focus, compact, uniforms, world, onDpr }: Props & { uniforms: SkyUniforms; world: WorldState; onDpr: (dpr: number) => void }) {
+function Director({ onReady, onStage, story, veil, bars, calm, light, focus, compact, uniforms, world, onDpr, start }: Props & { uniforms: SkyUniforms; world: WorldState; onDpr: (dpr: number) => void; start: number }) {
   const size = useThree((s) => s.size);
-  const textures = useLoader(THREE.TextureLoader, POSES.map((p) => `/anime/hero-${p}.webp`));
+  const { textures, settled: artSettled, revision } = useCharacterArt(SHOTS[start].pose ?? "wave");
+  useEffect(() => onStage("world"), [onStage]);
+  useEffect(() => {
+    if (artSettled) onStage("art");
+  }, [artSettled, onStage]);
+  const compiled = useCallback(() => onStage("shaders"), [onStage]);
   const aspect = size.width / size.height;
 
   const frames = useMemo(() => SHOTS.map((shot) => frameFor(shot, aspect)), [aspect]);
   const route = useMemo(() => buildRoute(frames), [frames]);
-  const warm = useWarmup(world, textures);
+  const warm = useWarmup(world, textures, artSettled, compiled);
   const govern = useGovernor(world, compact, onDpr);
   const spots = useMemo(
     () => frames.map((frame, i) => {
       const pose = SHOTS[i].pose;
       if (!pose) return null;
-      const image = textures[POSES.indexOf(pose)].image as HTMLImageElement;
-      return placeCharacter(frame, aspect, image.width / image.height);
+      const image = textures[POSES.indexOf(pose)].image as HTMLImageElement | null;
+      return image ? placeCharacter(frame, aspect, image.width / image.height) : null;
     }),
-    [frames, textures, aspect],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- revision: a picture has arrived
+    [frames, textures, aspect, revision],
   );
 
   const announced = useRef(false);
-
-  useEffect(() => {
-    textures.forEach((t) => {
-      // eslint-disable-next-line react-hooks/immutability
-      t.colorSpace = THREE.SRGBColorSpace;
-      t.anisotropy = 8;
-      t.needsUpdate = true;
-    });
-  }, [textures]);
 
   const hero = useRef<THREE.Mesh>(null);
   const heroMaterial = useRef<THREE.MeshBasicMaterial>(null);
@@ -350,7 +352,9 @@ function Director({ onReady, story, veil, bars, calm, light, focus, compact, uni
 }
 
 function CinematicWorld(props: Props) {
-  const world = useMemo<WorldState>(() => ({ ticks: new Set(), time: { value: 0 }, target: null, ready: false, lowPower: false }), []);
+  // the waypoint the visitor arrives at: only what can be seen from there is built before the opening
+  const [start] = useState(() => Math.max(0, Math.min(SHOTS.length - 1, Math.round(props.story.at(window.scrollY)))));
+  const world = useMemo<WorldState>(() => ({ ticks: new Set(), time: { value: 0 }, target: null, ready: false, lowPower: false, startZ: SHOTS[start].pos[2] }), [start]);
   const [dpr, setDpr] = useState(1);
   const uniforms = useMemo(skyUniforms, []);
   const { compact } = props;
@@ -362,13 +366,16 @@ function CinematicWorld(props: Props) {
       camera={{ position: [0, 8, 36], fov: 56, near: 0.3, far: 620 }}
       gl={{ antialias: true, powerPreference: "high-performance" }}
       onCreated={({ scene, gl }) => {
+        gl.domElement.addEventListener("webglcontextlost", () => {
+          if (!world.ready) props.onFail();
+        });
         // asking the driver for shader logs blocks the page until compilation ends
         gl.debug.checkShaderErrors = process.env.NODE_ENV !== "production";
         scene.fog = new THREE.Fog("#ff9d6e", 26, 135);
       }}
     >
       <WorldContext.Provider value={world}>
-        <Director {...props} uniforms={uniforms} world={world} onDpr={setDpr} />
+        <Director {...props} uniforms={uniforms} world={world} onDpr={setDpr} start={start} />
         <Lights />
         <Ground />
         <Road />

@@ -27,6 +27,11 @@ const serif = Shippori_Mincho({
 // Applies the saved (or system) theme before first paint to avoid a flash
 const themeScript = `try{var t=localStorage.getItem("theme")}catch(e){}document.documentElement.dataset.theme=t||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark")`;
 
+// On the story page, hold the loading screen from the very first paint. Without scripts it never appears.
+// If the app itself cannot start (a script fails, or nothing has run after a long wait) it lifts, leaving
+// the written story; once the app is running it manages the screen itself
+const openingScript = `if(location.pathname==="/"){(function(){var d=document.documentElement;history.scrollRestoration="manual";d.dataset.boot="loading";function lift(){if(!d.dataset.app&&d.dataset.boot==="loading")d.dataset.boot="live"}addEventListener("error",function(e){if(e.target&&e.target.tagName==="SCRIPT")lift()},true);setTimeout(lift,40000)})()}`;
+
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
@@ -94,10 +99,9 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-        {/* the two pictures the opening needs first */}
-        <link rel="preload" as="image" href="/anime/scene-1.webp" />
-        <link rel="preload" as="image" href="/anime/hero-wave.webp" />
+        <script dangerouslySetInnerHTML={{ __html: themeScript + ";" + openingScript }} />
+        {/* the one picture Episode 01 needs first, fetched the same way the 3D loader asks for it */}
+        <link rel="preload" as="image" href="/anime/hero-wave.webp" crossOrigin="anonymous" fetchPriority="high" />
       </head>
       <body className="bg-bg text-fg antialiased">
         <script

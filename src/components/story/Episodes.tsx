@@ -1,16 +1,17 @@
 "use client";
 
-import { memo } from "react";
+import { memo, type CSSProperties } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
 import {
   CAPABILITY_DIMENSIONS, DEALZEBRA_CASE_STUDIES, DEALZEBRA_CONTEXT, PROFILE, PROJECTS, TIMELINE_NODES, VALUE_PILLARS,
 } from "@/data/portfolio";
 import { Beat, Chapter, Reveal } from "./Chapter";
 import { ContactForm } from "./ContactForm";
-import { EASE, TIME } from "./motion";
 
 const TAGLINE = "Every idea has a beginning. Every journey builds something greater.";
+
+/** when an element of the opening title arrives, in seconds after the curtain lifts */
+const after = (seconds: number) => ({ "--after": `${seconds}s` }) as CSSProperties;
 
 const node = (id: string) => TIMELINE_NODES.find((n) => n.id === id)!;
 const study = (id: string) => DEALZEBRA_CASE_STUDIES.find((c) => c.id === id)!;
@@ -37,28 +38,29 @@ export const Episodes = memo(function Episodes({ onStart, onStudy }: { onStart: 
     <>
       <section id="entry" className="chapter chapter-entry" aria-labelledby="entry-title">
         <div className="intro hero" data-shot="e1-wide">
+          {/* the title's entrance is plain CSS, keyed to the opening, so it can never run ahead of the world */}
           <header className="hero-title">
-            <motion.p className="eyebrow" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: TIME.reveal, delay: 0.5 }}>
+            <p className="eyebrow enter" style={after(0.25)}>
               Jeevan — The Next Arc
-            </motion.p>
+            </p>
             <h1 id="entry-title">
               {PROFILE.displayName.split(" ").map((word, i) => (
-                <motion.span key={word} initial={{ opacity: 0, y: 40 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: TIME.reveal, ease: EASE, delay: 0.7 + i * 0.16 }}>
+                <span key={word} className="enter" style={after(0.4 + i * 0.16)}>
                   {word}{" "}
-                </motion.span>
+                </span>
               ))}
             </h1>
-            <motion.p className="role" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: TIME.reveal, delay: 1.15 }}>
+            <p className="role enter" style={after(0.8)}>
               {PROFILE.shortTitle}
-            </motion.p>
+            </p>
           </header>
-          <motion.div className="hero-foot" initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: TIME.reveal, ease: EASE, delay: 1.35 }}>
+          <div className="hero-foot enter" style={after(1)}>
             <p className="narration">&ldquo;{PROFILE.heroQuote}&rdquo;</p>
             <div className="actions">
               <button type="button" className="button button-primary" onClick={onStart}>Begin the story</button>
               <Link href="/resume" className="button">Resume</Link>
             </div>
-          </motion.div>
+          </div>
         </div>
         <div className="intro compose-center middle" data-shot="e1-quote">
           <Reveal className="intro-body lede">

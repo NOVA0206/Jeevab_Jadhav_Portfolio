@@ -30,7 +30,8 @@
 }
 
 html, body { background: var(--bg); color: var(--fg); }
-html { overscroll-behavior-x: none; }
+/* the scrollbar keeps its place while scrolling is locked, so nothing shifts when the story opens */
+html { overscroll-behavior-x: none; scrollbar-gutter: stable; }
 body { font-family: var(--font-body), system-ui, sans-serif; overflow-x: clip; -webkit-font-smoothing: antialiased; }
 .font-display, .story h1, .story h2, .story h3, .menu h2, .brand, .opening-name, .gate-title { font-family: var(--font-title), system-ui, sans-serif; font-weight: 400; }
 .font-mono-tech { font-family: var(--font-body), sans-serif; }
@@ -51,9 +52,35 @@ body { font-family: var(--font-body), system-ui, sans-serif; overflow-x: clip; -
 /* ---------- the world and the lens over it ---------- */
 .world { position: fixed; inset: 0; height: 100lvh; z-index: 0; pointer-events: none; opacity: 0; transition: opacity 1.4s var(--ease); }
 .world[data-ready="true"] { opacity: 1; }
-/* a painted still while the world is being built */
-.poster { position: fixed; inset: 0; height: 100lvh; z-index: 0; background: url("/anime/scene-1.webp") center / cover; transition: opacity 1.4s var(--ease), visibility 1.4s; }
-.poster[data-hidden="true"] { opacity: 0; visibility: hidden; }
+
+/* ---------- the opening: the loading screen, then Episode 01 ---------- */
+.boot { position: fixed; inset: 0; height: 100lvh; z-index: 80; display: grid; place-items: center; overflow: hidden; background: #0b0912; color: #fdf8ee; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .9s var(--ease), visibility .9s; }
+:root[data-boot="loading"] .boot { opacity: 1; visibility: visible; pointer-events: auto; transition: none; }
+/* a low sun breathing behind the horizon, and embers drifting up */
+.boot-sky, .boot-sky::before, .boot-sky::after { position: absolute; inset: 0; }
+.boot-sky { background: linear-gradient(180deg, #0b0912 35%, #1a1126 72%, #2a1520); }
+.boot-sky::before { content: ""; background: radial-gradient(60% 38% at 50% 100%, rgba(255, 128, 62, .34), rgba(120, 60, 120, .14) 55%, transparent); transform-origin: 50% 100%; animation: breathe 3.6s ease-in-out infinite alternate; }
+.boot-sky::after { content: ""; inset: 0 0 -260px; background-image: radial-gradient(1.5px 1.5px at 20px 40px, #ffb27a, transparent), radial-gradient(1px 1px at 130px 190px, #ffd9a0, transparent), radial-gradient(1.5px 1.5px at 210px 100px, #ff9a5c, transparent); background-size: 260px 260px; -webkit-mask-image: linear-gradient(transparent 45%, #000); mask-image: linear-gradient(transparent 45%, #000); opacity: .55; animation: embers 14s linear infinite; }
+.boot-body { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; padding-inline: 1.5rem; }
+.boot-name { font-family: var(--font-title), system-ui, sans-serif; font-size: clamp(1.15rem, .85rem + 1.2vw, 1.7rem); letter-spacing: .14em; }
+.boot-role { margin-top: .8rem; font-weight: 700; font-size: clamp(.7rem, .62rem + .3vw, .86rem); letter-spacing: .22em; text-transform: uppercase; color: #ffc08a; }
+.boot-line { position: relative; width: min(15rem, 62vw); height: 3px; margin-top: 2.1rem; overflow: hidden; border-radius: 2px; background: rgba(253, 248, 238, .16); }
+.boot-line::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, #d6601c, #ffb27a); transform-origin: left; transform: scaleX(var(--boot, .08)); transition: transform .7s var(--ease); }
+.boot-line::after { content: ""; position: absolute; inset: 0; width: 30%; background: linear-gradient(90deg, transparent, rgba(255, 244, 224, .55), transparent); animation: sweep 1.5s linear infinite; }
+.boot-note { margin-top: 1.1rem; font-weight: 500; font-size: .92rem; letter-spacing: .06em; color: #ded8e8; }
+.boot-slow { margin-top: 1.4rem; display: flex; flex-direction: column; align-items: center; gap: .6rem; font-size: .9rem; color: #ded8e8; }
+.boot-slow button { min-height: 2.75rem; padding: 0 1.2rem; border: 1px solid rgba(253, 248, 238, .35); border-radius: 2px; color: #fdf8ee; font-weight: 700; cursor: pointer; }
+@keyframes sweep { from { translate: -100% 0; } to { translate: 340% 0; } }
+@keyframes breathe { from { opacity: .65; scale: 1; } to { opacity: 1; scale: 1.08; } }
+@keyframes embers { to { translate: 0 -260px; } }
+.enter { transition: opacity 1.05s var(--ease) var(--after, 0s), translate 1.05s var(--ease) var(--after, 0s); }
+:root[data-boot="loading"] .enter { opacity: 0; translate: 0 28px; transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .enter { transition-delay: 0s; }
+  :root[data-boot="loading"] .enter { translate: none; }
+  .boot-line::after, .boot-sky::before, .boot-sky::after { animation: none; }
+  .boot-line::after { display: none; }
+}
 .veil, .world-scrim, .film, .letterbox { position: fixed; inset: 0; height: 100lvh; pointer-events: none; z-index: 1; }
 .veil { opacity: 0; will-change: opacity; }
 .world-scrim { background: linear-gradient(180deg, rgba(var(--veil), .66), rgba(var(--veil), .12) 34%, rgba(var(--veil), 0) 60%, rgba(var(--veil), .5)); }
@@ -77,6 +104,8 @@ body { font-family: var(--font-body), system-ui, sans-serif; overflow-x: clip; -
 
 /* ---------- typography ---------- */
 .story { position: relative; z-index: 2; }
+/* the text-safe pools reach past their text; they must never widen the page */
+.chapter { overflow-x: clip; }
 .chapter { position: relative; padding-inline: max(var(--gutter), var(--safe-l)) max(var(--gutter), var(--safe-r)); }
 /* open travel space before each episode: nothing but the camera moving */
 .chapter + .chapter { padding-top: 28svh; }

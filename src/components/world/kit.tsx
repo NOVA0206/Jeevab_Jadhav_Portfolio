@@ -2,7 +2,7 @@
 
 /* Shared building blocks: one ticker for every animation, toon materials, painted textures */
 
-import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Outlines } from "@react-three/drei";
 import * as THREE from "three";
 import { Merged } from "./Merged";
@@ -19,6 +19,8 @@ export interface WorldState {
   ready: boolean;
   /** set when even the lowest resolution cannot keep up */
   lowPower: boolean;
+  /** where along the road the visitor arrives */
+  startZ: number;
 }
 
 export const WorldContext = createContext<WorldState | null>(null);
@@ -46,12 +48,22 @@ export function useTick(tick: Tick) {
 
 export const useWorld = () => useContext(WorldContext)!;
 
-/** A part of the world that is only drawn while the camera is nearby */
+/** A part of the world that is only drawn while the camera is nearby, and only built when first needed */
 export function Region({ z, reach = 170, children }: { z: number; reach?: number; children: ReactNode }) {
   const ref = useRef<THREE.Group>(null);
+  const world = useContext(WorldContext)!;
+  const near = (cameraZ: number) => cameraZ - z < reach && z - cameraZ < 70;
+  // areas out of sight at the start are built later, by the warm-up or by the camera reaching them
+  const [mounted, setMounted] = useState(() => near(world.startZ));
   useTick((_, cameraZ) => {
-    if (ref.current) ref.current.visible = cameraZ - z < reach && z - cameraZ < 70;
+    if (!ref.current) return;
+    ref.current.visible = near(cameraZ);
+    if (ref.current.visible && !mounted) setMounted(true);
   });
+  useEffect(() => {
+    ref.current!.userData.mount = () => setMounted(true);
+    ref.current!.userData.mounted = mounted;
+  }, [mounted]);
   useEffect(() => {
     const group = ref.current!;
     group.userData.region = true;
@@ -67,7 +79,7 @@ export function Region({ z, reach = 170, children }: { z: number; reach?: number
   return (
     <group ref={ref}>
       <RegionContext.Provider value={ref}>
-        <Merged>{children}</Merged>
+        {mounted && <Merged>{children}</Merged>}
       </RegionContext.Provider>
     </group>
   );
