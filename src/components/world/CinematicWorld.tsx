@@ -5,16 +5,20 @@
  * The Director below is the only animation loop: camera, character, lighting, sky and transitions.
  */
 
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { Details } from "./Details";
-import { Lens } from "./Lens";
+import { Lens, PlainRender } from "./Lens";
+import { Lights } from "./Lights";
 import { Grass, Ground, Motes, PALETTES, Range, Road, Sky, skyUniforms, type SkyUniforms } from "./Environment";
 import { WorldContext, type WorldState } from "./kit";
 import { Scenery } from "./Scenery";
 import { PROJECT_SITES, SHOTS, VEILS, frameFor, type Ease, type Frame } from "./shots";
+import { spline } from "./spline";
 import type { StoryStore } from "./story";
+import { useGovernor } from "./useGovernor";
+import { useWarmup } from "./useWarmup";
 
 interface Props {
   story: StoryStore;
@@ -26,6 +30,8 @@ interface Props {
   /** index of the project whose case study is open */
   focus: number | null;
   compact: boolean;
+  /** true while a menu covers the world, so nothing needs to be redrawn */
+  paused: boolean;
   onReady: () => void;
 }
 
@@ -37,6 +43,31 @@ const EASES: Record<Ease, (t: number) => number> = {
 
 const POSES = ["idle", "wave", "point", "cheer"] as const;
 const WHITE = new THREE.Color("#fff4e6");
+const bell = (t: number) => Math.pow(Math.sin(t * Math.PI), 2);
+
+/** One continuous camera route through every waypoint, including the points it swings through between worlds */
+function buildRoute(frames: Frame[]) {
+  const keys: number[] = [], values: number[][] = Array.from({ length: 9 }, () => []);
+  const add = (s: number, pos: number[], look: number[], fov: number, sx: number, sy: number) => {
+    keys.push(s);
+    [...pos, ...look, fov, sx, sy].forEach((v, k) => values[k].push(v));
+  };
+  frames.forEach((to, i) => {
+    const from = frames[i - 1];
+    if (to.via && from) {
+      const height = (from.look[1] + to.look[1]) / 2;
+      const mix = (a: number, b: number) => a * 0.75 + ((from.look[b] + to.look[b]) / 2) * 0.25;
+      // between worlds the camera looks on down the road
+      add(i - 0.5, to.via, [mix(to.via[0], 0), height, mix(to.via[2] - 30, 2)], (from.fov + to.fov) / 2 + 6, (from.shiftX + to.shiftX) / 2, (from.shiftY + to.shiftY) / 2);
+    }
+    add(i, to.pos, to.look, to.fov, to.shiftX, to.shiftY);
+  });
+  const curves = values.map((v) => spline(keys, v));
+  return (s: number, out: number[]) => {
+    for (let k = 0; k < curves.length; k++) out[k] = curves[k](s);
+    return out;
+  };
+}
 
 /** CharacterController: places the illustrated character in the world so it is framed at each waypoint */
 function placeCharacter(frame: Frame, aspect: number, imageAspect: number) {
@@ -61,12 +92,15 @@ function placeCharacter(frame: Frame, aspect: number, imageAspect: number) {
   return { position: local.applyQuaternion(camera.quaternion).add(camera.position), quaternion: camera.quaternion.clone(), width: w, height: h };
 }
 
-function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, world }: Props & { uniforms: SkyUniforms; world: WorldState }) {
+function Director({ onReady, story, veil, bars, calm, light, focus, compact, uniforms, world, onDpr }: Props & { uniforms: SkyUniforms; world: WorldState; onDpr: (dpr: number) => void }) {
   const size = useThree((s) => s.size);
   const textures = useLoader(THREE.TextureLoader, POSES.map((p) => `/anime/hero-${p}.webp`));
   const aspect = size.width / size.height;
 
   const frames = useMemo(() => SHOTS.map((shot) => frameFor(shot, aspect)), [aspect]);
+  const route = useMemo(() => buildRoute(frames), [frames]);
+  const warm = useWarmup(world, textures);
+  const govern = useGovernor(world, compact, onDpr);
   const spots = useMemo(
     () => frames.map((frame, i) => {
       const pose = SHOTS[i].pose;
@@ -93,7 +127,8 @@ function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, wo
   const shadow = useRef<THREE.Mesh>(null);
   const rim = useRef<THREE.Mesh>(null);
   const rimMaterial = useRef<THREE.MeshBasicMaterial>(null);
-  const state = useRef({ s: -1, focus: 0, focusIndex: 0, px: 0, py: 0, tx: 0, ty: 0 });
+  const state = useRef({ s: -1, focus: 0, focusIndex: 0, px: 0, py: 0, tx: 0, ty: 0, intro: 0, veil: "", cine: "" });
+  const sample = useMemo(() => new Array<number>(9).fill(0), []);
   const tmp = useMemo(() => ({ pos: new THREE.Vector3(), look: new THREE.Vector3(), a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), colors: [new THREE.Color(), new THREE.Color(), new THREE.Color(), new THREE.Color()] }), []);
   const lights = useRef<{ hemi: THREE.HemisphereLight | null; sun: THREE.DirectionalLight | null }>({ hemi: null, sun: null });
   const sky = useRef<THREE.Group>(null);
@@ -112,35 +147,29 @@ function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, wo
     const dt = Math.min(delta, 0.05);
     const st = state.current;
     const last = SHOTS.length - 1;
-    const target = Math.min(last, Math.max(0, story.shot));
-    // One damped value drives everything, so scrolling back simply replays the path in reverse
-    if (st.s < 0 || calm) st.s = calm ? Math.round(target) : target;
-    else st.s = THREE.MathUtils.damp(st.s, target, 4.2, dt);
+    // scroll and camera advance in the same frame
+    story.lenis?.raf(performance.now());
+    const target = Math.min(last, Math.max(0, story.at(window.scrollY)));
+    // One lightly damped value drives everything, so scrolling back simply replays the path in reverse.
+    // Smooth scrolling already eases wheel input; touch and keyboard scrolling need a little more help.
+    st.s = st.s < 0 ? target : THREE.MathUtils.damp(st.s, target, story.lenis ? 12 : 8, delta > 0.25 ? 1 : delta);
     const i = Math.min(last - 1, Math.floor(st.s));
     const raw = Math.min(1, Math.max(0, st.s - i));
     const from = frames[i], to = frames[i + 1], next = SHOTS[i + 1];
-    const t = EASES[next.ease ?? "glide"](raw);
-
-    tmp.a.set(...from.pos);
-    tmp.b.set(...to.pos);
-    if (to.via) {
-      // quadratic curve that passes through the via point halfway
-      tmp.c.set(...to.via).multiplyScalar(2).addScaledVector(tmp.a, -0.5).addScaledVector(tmp.b, -0.5);
-      tmp.pos.copy(tmp.a).multiplyScalar((1 - t) * (1 - t)).addScaledVector(tmp.c, 2 * (1 - t) * t).addScaledVector(tmp.b, t * t);
-    } else tmp.pos.lerpVectors(tmp.a, tmp.b, t);
-    tmp.look.lerpVectors(tmp.a.set(...from.look), tmp.b.set(...to.look), t);
-    // keep looking down the road while travelling between worlds
-    if (to.via) tmp.look.lerp(tmp.c.set(tmp.pos.x, THREE.MathUtils.lerp(from.look[1], to.look[1], t), tmp.pos.z - 30), Math.sin(raw * Math.PI) * 0.75);
-    let fov = THREE.MathUtils.lerp(from.fov, to.fov, t) + (to.via && !calm ? Math.sin(raw * Math.PI) * 7 : 0);
-    let shiftX = THREE.MathUtils.lerp(from.shiftX, to.shiftX, t);
-    let shiftY = THREE.MathUtils.lerp(from.shiftY, to.shiftY, t);
+    route(st.s, sample);
+    tmp.pos.set(sample[0], sample[1], sample[2]);
+    tmp.look.set(sample[3], sample[4], sample[5]);
+    let fov = sample[6];
+    let shiftX = sample[7];
+    let shiftY = sample[8];
+    const t = EASES.glide(raw);
 
     // Case study: the camera leaves the route and approaches the chosen project
     if (focus !== null) st.focusIndex = focus;
     st.focus = calm ? (focus === null ? 0 : 1) : THREE.MathUtils.damp(st.focus, focus === null ? 0 : 1, 3, dt);
     if (st.focus > 0.001) {
       const site = PROJECT_SITES[st.focusIndex];
-      const k = EASES.glide(st.focus);
+      const k = EASES.glide(Math.min(1, st.focus));
       tmp.pos.lerp(tmp.c.set(site.subject[0] - site.side * 3, site.subject[1] + 2.5, site.subject[2] + 13), k);
       tmp.look.lerp(tmp.c.set(...site.subject), k);
       fov = THREE.MathUtils.lerp(fov, aspect < 0.95 ? 66 : 46, k);
@@ -152,16 +181,24 @@ function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, wo
       st.px = THREE.MathUtils.damp(st.px, st.tx, 3, dt);
       st.py = THREE.MathUtils.damp(st.py, st.ty, 3, dt);
       world.time.value += dt;
-      // handheld breathing plus pointer parallax
-      tmp.pos.x += st.px * 0.5 + Math.sin(clock.elapsedTime * 0.31) * 0.16;
-      tmp.pos.y += st.py * 0.25 + Math.sin(clock.elapsedTime * 0.47) * 0.1;
-    }
+      // the camera is never quite still: a slow floating drift, plus pointer parallax
+      const time = world.time.value;
+      tmp.pos.x += st.px * 0.5 + Math.sin(time * 0.23) * 0.38;
+      tmp.pos.y += st.py * 0.25 + Math.sin(time * 0.37) * 0.17;
+      tmp.pos.z += Math.sin(time * 0.16) * 0.55;
+      // opening shot: descend into the landscape (scrolling is never blocked by it)
+      if (announced.current) st.intro = Math.min(1, st.intro + dt / 4.5);
+      const away = Math.pow(1 - st.intro, 3) * Math.max(0, 1 - st.s);
+      tmp.pos.y += away * 5;
+      tmp.pos.z += away * 17;
+      fov += away * 5;
+    } else world.time.value += dt * 0.22; // reduced motion: the air barely stirs
 
     const cam = camera as THREE.PerspectiveCamera;
     cam.position.copy(tmp.pos);
     cam.lookAt(tmp.look);
     // a slight bank into sideways moves
-    if (!calm) cam.rotateZ(Math.sin(raw * Math.PI) * THREE.MathUtils.clamp((to.pos[0] - from.pos[0]) * -0.003, -0.05, 0.05));
+    if (!calm) cam.rotateZ(bell(raw) * THREE.MathUtils.clamp((to.pos[0] - from.pos[0]) * -0.003, -0.05, 0.05));
     cam.fov = fov;
     cam.setViewOffset(size.width, size.height, -shiftX * size.width, -shiftY * size.height, size.width, size.height);
     cam.updateProjectionMatrix();
@@ -206,9 +243,9 @@ function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, wo
       const arriving = raw > 0.5;
       const spot = arriving ? spotB : spotA;
       const pose = SHOTS[arriving ? i + 1 : i].pose;
-      const moving = Math.abs(SHOTS[i].episode - next.episode) > 0 || to.via !== null;
+      const moving = Math.abs(SHOTS[i].episode - next.episode) > 0 || next.via !== undefined;
       const near = arriving ? 1 - raw : raw;
-      let opacity = spot ? 1 - THREE.MathUtils.smoothstep(near, moving ? 0.06 : 0.22, moving ? 0.3 : 0.46) : 0;
+      let opacity = spot ? 1 - THREE.MathUtils.smoothstep(near, moving ? 0.12 : 0.22, moving ? 0.42 : 0.48) : 0;
       // between two similar framings the character simply stays and glides
       if (!moving && spotA && spotB && SHOTS[i].pose === next.pose) opacity = 1;
       opacity *= 1 - st.focus;
@@ -230,10 +267,8 @@ function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, wo
         mesh.position.addScaledVector(tmp.c.set(0, 1, 0).applyQuaternion(mesh.quaternion), mesh.scale.y * breath * 0.5 - (1 - opacity) * 0.5);
         mesh.scale.y *= 1 + breath;
         const texture = textures[POSES.indexOf(pose)];
-        if (material.map !== texture) {
-          material.map = texture;
-          material.needsUpdate = true;
-        }
+        // swapping one prepared texture for another needs no shader rebuild
+        material.map = texture;
         material.opacity = opacity;
         // the character takes on a little of each world's light, with a coloured rim behind
         material.color.copy(WHITE).lerp(horizon, light ? 0.06 : 0.16).multiplyScalar(0.94);
@@ -241,10 +276,7 @@ function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, wo
           rim.current.position.copy(mesh.position).addScaledVector(tmp.c.set(0.012 * mesh.scale.y, 0.006 * mesh.scale.y, -0.04).applyQuaternion(mesh.quaternion), 1);
           rim.current.quaternion.copy(mesh.quaternion);
           rim.current.scale.copy(mesh.scale);
-          if (rimMaterial.current.map !== texture) {
-            rimMaterial.current.map = texture;
-            rimMaterial.current.needsUpdate = true;
-          }
+          rimMaterial.current.map = texture;
           rimMaterial.current.color.copy(sun);
           rimMaterial.current.opacity = opacity * 0.75;
         }
@@ -261,26 +293,35 @@ function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, wo
       let strength = 0, color = "";
       if (!calm && st.focus < 0.1) {
         for (const v of VEILS) {
-          const s = Math.max(0, 1 - Math.abs(cam.position.z - v.z) / 11);
-          if (s > strength) {
-            strength = s;
+          const near = Math.max(0, 1 - Math.abs(cam.position.z - v.z) / 11);
+          if (near > strength) {
+            strength = near;
             color = v.color;
           }
         }
       }
-      veil.current.style.opacity = String(Math.min(0.92, strength * strength * 1.15));
-      if (color) veil.current.style.backgroundColor = color;
+      const key = Math.min(0.92, strength * strength * 1.15).toFixed(3) + color;
+      // the page is only touched when something actually changes
+      if (key !== st.veil) {
+        st.veil = key;
+        veil.current.style.opacity = key.slice(0, 5);
+        if (color) veil.current.style.backgroundColor = color;
+      }
     }
-
-    bars.current?.style.setProperty("--cine", calm || !to.via ? "0" : Math.sin(raw * Math.PI).toFixed(3));
-
-    // the world is revealed only once it has really drawn a frame
-    if (!announced.current) {
-      announced.current = true;
-      onReady();
+    const cine = calm || !next.via ? "0" : bell(raw).toFixed(3);
+    if (cine !== st.cine) {
+      st.cine = cine;
+      bars.current?.style.setProperty("--cine", cine);
     }
 
     world.ticks.forEach((tick) => tick(world.time.value, cam.position.z));
+    govern(delta);
+
+    // the world is revealed once its shaders are ready and it has drawn a real frame
+    if (warm() && !announced.current) {
+      announced.current = true;
+      onReady();
+    }
   });
 
   return (
@@ -298,40 +339,48 @@ function Director({ onReady, story, veil, bars, calm, light, focus, uniforms, wo
       </mesh>
       <mesh ref={rim} renderOrder={4}>
         <planeGeometry args={[1, 1]} />
-        <meshBasicMaterial ref={rimMaterial} transparent alphaTest={0.02} depthWrite={false} blending={THREE.AdditiveBlending} fog={false} toneMapped={false} />
+        <meshBasicMaterial ref={rimMaterial} map={textures[1]} transparent alphaTest={0.02} depthWrite={false} blending={THREE.AdditiveBlending} fog={false} toneMapped={false} />
       </mesh>
       <mesh ref={hero} renderOrder={5}>
         <planeGeometry args={[1, 1]} />
-        <meshBasicMaterial ref={heroMaterial} transparent alphaTest={0.02} fog={false} toneMapped={false} />
+        <meshBasicMaterial ref={heroMaterial} map={textures[1]} transparent alphaTest={0.02} fog={false} toneMapped={false} />
       </mesh>
     </>
   );
 }
 
-export default function CinematicWorld(props: Props) {
-  const world = useMemo<WorldState>(() => ({ ticks: new Set(), time: { value: 0 } }), []);
+function CinematicWorld(props: Props) {
+  const world = useMemo<WorldState>(() => ({ ticks: new Set(), time: { value: 0 }, target: null, ready: false, lowPower: false }), []);
+  const [dpr, setDpr] = useState(1);
   const uniforms = useMemo(skyUniforms, []);
   const { compact } = props;
   return (
     <Canvas
       flat
-      dpr={compact ? [1, 1.3] : [1, 1.6]}
+      dpr={dpr}
+      frameloop={props.paused ? "never" : "always"}
       camera={{ position: [0, 8, 36], fov: 56, near: 0.3, far: 620 }}
       gl={{ antialias: true, powerPreference: "high-performance" }}
-      onCreated={({ scene }) => {
+      onCreated={({ scene, gl }) => {
+        // asking the driver for shader logs blocks the page until compilation ends
+        gl.debug.checkShaderErrors = process.env.NODE_ENV !== "production";
         scene.fog = new THREE.Fog("#ff9d6e", 26, 135);
       }}
     >
       <WorldContext.Provider value={world}>
-        <Director {...props} uniforms={uniforms} world={world} />
+        <Director {...props} uniforms={uniforms} world={world} onDpr={setDpr} />
+        <Lights />
         <Ground />
         <Road />
         <Grass density={compact ? 16 : 46} />
         <Motes count={compact ? 120 : 300} />
         <Scenery towers={compact ? 60 : 130} />
         <Details compact={compact} />
-        {!compact && <Lens light={props.light} calm={props.calm} />}
+        {compact ? <PlainRender /> : <Lens light={props.light} calm={props.calm} />}
       </WorldContext.Provider>
     </Canvas>
   );
 }
+
+// re-rendered only when something the world depends on changes, never for page-only updates
+export default memo(CinematicWorld);

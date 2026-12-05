@@ -2,7 +2,7 @@
 
 /* The seven episode locations, all standing in the same world */
 
-import { useMemo, useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 import { Line } from "@react-three/drei";
 import * as THREE from "three";
 import { DEALZEBRA_CASE_STUDIES, PROJECTS } from "@/data/portfolio";
@@ -145,22 +145,26 @@ function Bridge({ z }: { z: number }) {
 /** Pulses of light climbing along a route: knowledge turning into data */
 function Stream({ points, color, count = 14, speed = 0.12, size = 0.22 }: { points: V3[]; color: string; count?: number; speed?: number; size?: number }) {
   const curve = useMemo(() => new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p))), [points]);
-  const ref = useRef<THREE.Group>(null);
+  const pulses = useMemo(() => {
+    const m = new THREE.InstancedMesh(new THREE.OctahedronGeometry(size, 0), new THREE.MeshBasicMaterial({ color, toneMapped: false }), count);
+    m.frustumCulled = false;
+    return m;
+  }, [color, count, size]);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
   useTick((t) => {
-    ref.current?.children.forEach((child, i) => {
-      curve.getPointAt((i / count + t * speed) % 1, child.position);
-      child.rotation.set(t * 2 + i, t + i, 0);
-    });
+    for (let i = 0; i < count; i++) {
+      curve.getPointAt((i / count + t * speed) % 1, dummy.position);
+      dummy.rotation.set(t * 2 + i, t + i, 0);
+      dummy.updateMatrix();
+      pulses.setMatrixAt(i, dummy.matrix);
+    }
+    pulses.instanceMatrix.needsUpdate = true;
   });
   const line = useMemo(() => curve.getPoints(80), [curve]);
   return (
     <>
       <Line points={line} color={color} lineWidth={1.4} transparent opacity={0.5} />
-      <group ref={ref}>
-        {Array.from({ length: count }, (_, i) => (
-          <mesh key={i}><octahedronGeometry args={[size, 0]} /><meshBasicMaterial color={color} toneMapped={false} /></mesh>
-        ))}
-      </group>
+      <primitive object={pulses} />
     </>
   );
 }
@@ -182,7 +186,7 @@ function Grove() {
           </group>
         ))}
       </Mover>
-      <Crystal position={at(-128, -11, 1.4)} color={C.cyan} s={1.2} />
+      <Crystal position={at(-128, -4.4, 0.9)} color={C.cyan} s={0.85} />
       <Crystal position={at(-160, 10, 1.6)} color={C.violet} s={1.5} />
       <Crystal position={at(-181, -9, 1.2)} color={C.cyan} />
       <Crystal position={at(-118, 10, 1)} color={C.pink} s={0.8} />
@@ -221,7 +225,6 @@ function Journey() {
             </group>
             <Mover position={[x, 3.9, z - 1]} spin={0.4} bob={0.22} phase={i}>{EMBLEMS[i]}</Mover>
             <Label kicker={`MILESTONE 0${i + 1}`} text={STAGES[i]} position={[x, 6, z - 0.6]} width={5.4} />
-            <pointLight position={[x, 4, z + 2]} color={C.orange} intensity={26} distance={13} />
           </group>
         );
       })}
@@ -482,7 +485,6 @@ function Projects() {
           <Solid color={C.dark} position={[p.subject[0], 0.5, p.subject[2]]}><cylinderGeometry args={[5, 6, 1, 8]} /></Solid>
           <mesh position={[p.subject[0], 1.06, p.subject[2]]} rotation={[-Math.PI / 2, 0, 0]}><ringGeometry args={[4.4, 4.75, 8]} /><meshBasicMaterial color="#7fffe0" toneMapped={false} /></mesh>
           <Label kicker={`PROJECT ${PROJECTS[i].index}`} text={PROJECTS[i].title} position={[p.subject[0], 10.2, p.subject[2]]} width={7} />
-          <pointLight position={[p.subject[0], 6, p.subject[2] + 6]} color="#8fffe6" intensity={60} distance={20} />
         </group>
       ))}
       {links.map((points, i) => <Stream key={i} points={points} color="#8fffe0" count={9} speed={0.12} />)}
@@ -522,7 +524,6 @@ function Dimensions() {
         <group key={i}>
           <Mover position={f} bob={0.35} phase={i * 1.6}><Island color={colors[i]} /></Mover>
           <Label kicker={`FORM 0${i + 1}`} text={names[i]} position={[f[0], f[1] + 5, f[2]]} width={6} />
-          <pointLight position={[f[0], f[1] + 2, f[2] + 5]} color={colors[i]} intensity={50} distance={18} />
         </group>
       ))}
       {order.slice(0, -1).map((a, i) => {
@@ -559,12 +560,11 @@ function Portal({ z }: { z: number }) {
         <mesh><torusGeometry args={[5.4, 0.06, 8, 5]} /><meshBasicMaterial color="#ff9a5a" toneMapped={false} /></mesh>
       </group>
       <mesh><circleGeometry args={[7.2, 64]} /><meshBasicMaterial color="#fff3cf" transparent opacity={0.42} toneMapped={false} /></mesh>
-      <pointLight position={[0, 0, 5]} color="#ffb45e" intensity={320} distance={50} />
     </group>
   );
 }
 
-export function Scenery({ towers }: { towers: number }) {
+export const Scenery = memo(function Scenery({ towers }: { towers: number }) {
   return (
     <>
       <Forest />
@@ -579,7 +579,6 @@ export function Scenery({ towers }: { towers: number }) {
       <Region z={-470} reach={175}>
         <City from={-372} to={-548} count={towers} />
         <Workflows /><Pipeline /><Matching /><Trust /><Ownership />
-        {[-421, -449, -477, -503, -533].map((z, i) => <pointLight key={z} position={at(z + 6, 0, 8)} color={i % 2 ? "#6fd8ff" : "#ffae6a"} intensity={90} distance={24} />)}
       </Region>
       <Region z={-546} reach={120}><DataCube z={-546} /></Region>
       <Region z={-635} reach={190}>
@@ -591,6 +590,6 @@ export function Scenery({ towers }: { towers: number }) {
       <Region z={-892} reach={150}><Portal z={-892} /></Region>
     </>
   );
-}
+});
 
 export const CASE_COUNT = DEALZEBRA_CASE_STUDIES.length;

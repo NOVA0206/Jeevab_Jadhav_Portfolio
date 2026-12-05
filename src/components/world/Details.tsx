@@ -2,7 +2,7 @@
 
 /* Environmental richness: foreground boughs, rocks, flowers, village silhouettes, birds, fireflies, lanterns, light shafts */
 
-import { useMemo, useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 import { Line } from "@react-three/drei";
 import * as THREE from "three";
 import { Block, Label, Mover, Region, Solid, random, useTick } from "./kit";
@@ -146,7 +146,7 @@ function Shafts({ z, color }: { z: number; color: string }) {
 
 /** The centrepiece of episode 4: the DealCollab core that the whole city feeds */
 function Core() {
-  const [x, y, z] = at(-410, 0, 8.5);
+  const [x, y, z] = at(-410, 0, 5.6);
   const ref = useRef<THREE.Group>(null);
   // the hologram greets the arrival, then folds away as the camera moves in to study its parts
   useTick((_, cameraZ) => {
@@ -156,7 +156,7 @@ function Core() {
     ref.current.scale.setScalar(Math.max(0.001, s));
   });
   return (
-    <group ref={ref} position={[x, y, z]}>
+    <group ref={ref} position={[x, y, z]} userData={{ dynamic: true }}>
       <Mover position={[0, 0, 0]} spin={0.35}>
         <Solid color="#ff8a3d" glow={0.75}><icosahedronGeometry args={[2.1, 0]} /></Solid>
         <mesh><icosahedronGeometry args={[3.3, 1]} /><meshBasicMaterial color="#6fe4ff" wireframe toneMapped={false} /></mesh>
@@ -167,7 +167,7 @@ function Core() {
         </Mover>
       ))}
       <Label kicker="PRODUCT CORE" text="DealCollab" position={[0, -5.4, 2]} width={8} />
-      {([[-12, -3, -4], [12, -1, -6], [-9, 6, -8], [10, 7, -3]] as [number, number, number][]).map((p, i) => (
+      {([[-12, -3, -4], [12, -1, -6], [-10, 2.6, -8], [11, 3.2, -3]] as [number, number, number][]).map((p, i) => (
         <group key={i}>
           <Line points={[[0, 0, 0], p]} color="#6fd8ff" lineWidth={1.2} transparent opacity={0.5} />
           <Mover position={p} spin={0.4} bob={0.5} phase={i}>
@@ -182,25 +182,27 @@ function Core() {
 
 /** Water spilling from the floating islands */
 function Falls() {
-  const ref = useRef<THREE.Group>(null);
+  const drops = useMemo(() => {
+    const m = new THREE.InstancedMesh(new THREE.BoxGeometry(0.09, 0.32, 0.09), new THREE.MeshBasicMaterial({ color: "#cfeaff", transparent: true, opacity: 0.75, toneMapped: false }), 88);
+    m.frustumCulled = false;
+    return m;
+  }, []);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
   useTick((t) => {
-    ref.current?.children.forEach((drop, i) => {
+    for (let i = 0; i < 88; i++) {
       const island = FORMS[Math.floor(i / 22)];
       const u = (t * 0.28 + random(i)) % 1;
-      drop.position.set(island[0] + 3.2 + random(i + 1) * 0.5, island[1] - 3 - u * u * 11, island[2] + random(i + 2) * 0.6);
-      drop.scale.set(1, 1 + u * 3, 1);
-    });
+      dummy.position.set(island[0] + 3.2 + random(i + 1) * 0.5, island[1] - 3 - u * u * 11, island[2] + random(i + 2) * 0.6);
+      dummy.scale.set(1, 1 + u * 3, 1);
+      dummy.updateMatrix();
+      drops.setMatrixAt(i, dummy.matrix);
+    }
+    drops.instanceMatrix.needsUpdate = true;
   });
-  return (
-    <group ref={ref}>
-      {Array.from({ length: 88 }, (_, i) => (
-        <mesh key={i}><boxGeometry args={[0.09, 0.32, 0.09]} /><meshBasicMaterial color="#cfeaff" transparent opacity={0.75} toneMapped={false} /></mesh>
-      ))}
-    </group>
-  );
+  return <primitive object={drops} />;
 }
 
-export function Details({ compact }: { compact: boolean }) {
+export const Details = memo(function Details({ compact }: { compact: boolean }) {
   return (
     <>
       <Foreground />
@@ -225,4 +227,4 @@ export function Details({ compact }: { compact: boolean }) {
       </Region>
     </>
   );
-}
+});

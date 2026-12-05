@@ -5,6 +5,7 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { Outlines } from "@react-three/drei";
 import * as THREE from "three";
+import { Merged } from "./Merged";
 import type { V3 } from "./shots";
 
 export type Tick = (time: number, cameraZ: number) => void;
@@ -12,24 +13,35 @@ export type Tick = (time: number, cameraZ: number) => void;
 export interface WorldState {
   ticks: Set<Tick>;
   time: { value: number };
+  /** the offscreen target the scene is drawn into, when the lens is active */
+  target: THREE.WebGLRenderTarget | null;
+  /** nothing is drawn until the shaders are prepared */
+  ready: boolean;
+  /** set when even the lowest resolution cannot keep up */
+  lowPower: boolean;
 }
 
 export const WorldContext = createContext<WorldState | null>(null);
+const RegionContext = createContext<RefObject<THREE.Group | null> | null>(null);
 
 /** Registers an animation with the single director loop instead of starting another one */
 export function useTick(tick: Tick) {
   const world = useContext(WorldContext)!;
+  const region = useContext(RegionContext);
   const latest = useRef(tick);
   useEffect(() => {
     latest.current = tick;
   });
   useEffect(() => {
-    const run: Tick = (t, z) => latest.current(t, z);
+    const run: Tick = (t, z) => {
+      if (region?.current?.visible === false) return;
+      latest.current(t, z);
+    };
     world.ticks.add(run);
     return () => {
       world.ticks.delete(run);
     };
-  }, [world]);
+  }, [world, region]);
 }
 
 export const useWorld = () => useContext(WorldContext)!;
@@ -40,7 +52,25 @@ export function Region({ z, reach = 170, children }: { z: number; reach?: number
   useTick((_, cameraZ) => {
     if (ref.current) ref.current.visible = cameraZ - z < reach && z - cameraZ < 70;
   });
-  return <group ref={ref}>{children}</group>;
+  useEffect(() => {
+    const group = ref.current!;
+    group.userData.region = true;
+    group.userData.z = z;
+    const update = group.updateMatrixWorld;
+    group.updateMatrixWorld = function (force?: boolean) {
+      if (this.visible) update.call(this, force);
+    };
+    return () => {
+      group.updateMatrixWorld = update;
+    };
+  }, [z]);
+  return (
+    <group ref={ref}>
+      <RegionContext.Provider value={ref}>
+        <Merged>{children}</Merged>
+      </RegionContext.Provider>
+    </group>
+  );
 }
 
 export function Mover({ children, position, spin = 0, bob = 0, phase = 0, innerRef }: { children: ReactNode; position: V3; spin?: number; bob?: number; phase?: number; innerRef?: RefObject<THREE.Group | null> }) {
@@ -51,7 +81,11 @@ export function Mover({ children, position, spin = 0, bob = 0, phase = 0, innerR
     ref.current.rotation.y = t * spin + phase;
     ref.current.position.y = position[1] + Math.sin(t * 0.8 + phase) * bob;
   });
-  return <group ref={ref} position={position}>{children}</group>;
+  return (
+    <group ref={ref} position={position} userData={{ dynamic: true }}>
+      <Merged>{children}</Merged>
+    </group>
+  );
 }
 
 const cache = new Map<string, THREE.Texture>();
@@ -126,7 +160,8 @@ export function Label({ kicker, text, position, width = 6 }: { kicker: string; t
   return (
     <mesh position={position}>
       <planeGeometry args={[width, (width * 220) / 768]} />
-      <meshBasicMaterial map={labelTexture(kicker, text)} transparent toneMapped={false} />
+      {/* held just under the bloom threshold, so sign lettering stays crisp instead of glowing */}
+      <meshBasicMaterial map={labelTexture(kicker, text)} color="#d9d9d9" transparent toneMapped={false} />
     </mesh>
   );
 }

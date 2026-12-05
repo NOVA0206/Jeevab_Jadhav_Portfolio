@@ -45,19 +45,19 @@ const noise = /* glsl */ `
 float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
 float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
-float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<5;i++){ v+=a*noise(p); p*=2.03; a*=0.5; } return v; }
+float fbm(vec2 p){ float v=0.03, a=0.5; for(int i=0;i<4;i++){ v+=a*noise(p); p*=2.03; a*=0.5; } return v; }
 `;
 
-const dirVertex = /* glsl */ `
+const dirVertex = (depth: string) => /* glsl */ `
 varying vec3 vDir;
-void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }
+void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = vec4(p.xy, p.w * ${depth}, p.w); }
 `;
 
 export function Sky({ uniforms }: { uniforms: SkyUniforms }) {
   const world = useWorld();
   const material = useMemo(() => new THREE.ShaderMaterial({
     uniforms: { ...uniforms, uTime: world.time },
-    vertexShader: dirVertex,
+    vertexShader: dirVertex("0.999995"),
     fragmentShader: /* glsl */ `
       uniform vec3 uTop, uHorizon, uSun; uniform float uStars, uClouds, uTime; varying vec3 vDir; ${noise}
       void main(){
@@ -87,10 +87,10 @@ export function Sky({ uniforms }: { uniforms: SkyUniforms }) {
 #include <colorspace_fragment>
 
       }`,
-    side: THREE.BackSide, depthWrite: false, depthTest: false,
+    side: THREE.BackSide, depthWrite: false,
   }), [uniforms, world]);
   return (
-    <mesh material={material} renderOrder={-30} frustumCulled={false}>
+    <mesh material={material} renderOrder={103} frustumCulled={false}>
       <sphereGeometry args={[400, 48, 24]} />
     </mesh>
   );
@@ -100,7 +100,7 @@ export function Sky({ uniforms }: { uniforms: SkyUniforms }) {
 export function Range({ uniforms, radius, depth, seed }: { uniforms: SkyUniforms; radius: number; depth: number; seed: number }) {
   const material = useMemo(() => new THREE.ShaderMaterial({
     uniforms: { uHorizon: uniforms.uHorizon, uMountain: uniforms.uMountain, uDepth: { value: depth }, uSeed: { value: seed } },
-    vertexShader: dirVertex,
+    vertexShader: dirVertex(depth > 0.6 ? "0.999985" : "0.99999"),
     fragmentShader: /* glsl */ `
       uniform vec3 uHorizon, uMountain; uniform float uDepth, uSeed; varying vec3 vDir; ${noise}
       void main(){
@@ -118,10 +118,10 @@ export function Range({ uniforms, radius, depth, seed }: { uniforms: SkyUniforms
 #include <colorspace_fragment>
 
       }`,
-    side: THREE.BackSide, depthWrite: false, depthTest: false,
+    side: THREE.BackSide,
   }), [uniforms, depth, seed]);
   return (
-    <mesh material={material} renderOrder={-20 + Math.round(depth * 10)} frustumCulled={false}>
+    <mesh material={material} renderOrder={depth > 0.6 ? 101 : 102} frustumCulled={false}>
       <cylinderGeometry args={[radius, radius, 150, 96, 1, true]} />
     </mesh>
   );

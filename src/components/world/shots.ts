@@ -24,6 +24,8 @@ export interface Shot {
   pose: Pose | null;
   /** landscape lens shift: positive puts the subject right of centre, negative left */
   sx: number;
+  /** landscape lens shift: positive pushes the scene down, clearing the top for type */
+  sy?: number;
   /** landscape character placement: [horizontal -1..1, height as a share of the screen] */
   stand: number[] | null;
 }
@@ -67,7 +69,7 @@ export const SHOTS: Shot[] = [
   { id: "e3-intro", sx: 0, stand: [0,0.5], episode: 2, kind: "title", pos: at(-209, 0, 6), look: at(-250, 0, 3.5), fov: 56, via: at(-186, -2, 5), ease: "travel", pose: "idle" },
   ...MILESTONES.map((m, i): Shot => ({ id: `e3-m${i}`, sx: m.side * 0.2, stand: null, episode: 2, kind: "panel", pos: at(m.z + 14, -m.side * 2.6, 3.8), look: m.subject, fov: 46, pose: i % 2 ? "idle" : "point" })),
   // 4. The builder: through the great gate into the city
-  { id: "e4-intro", sx: 0, stand: null, episode: 3, kind: "title", pos: at(-380, 0, 8), look: at(-425, 0, 9), fov: 60, via: at(-355, 0, 4.4), ease: "travel", pose: "point" },
+  { id: "e4-intro", sx: 0, sy: 0.17, stand: null, episode: 3, kind: "title", pos: at(-380, 0, 8), look: at(-425, 0, 9), fov: 60, via: at(-355, 0, 4.4), ease: "travel", pose: "point" },
   { id: "e4-a", sx: 0, stand: null, episode: 3, kind: "panel", pos: at(-402, -3, 4.8), look: MODULES[0], fov: 50, pose: "idle" },
   { id: "e4-b", sx: 0, stand: null, episode: 3, kind: "panel", pos: at(-429, 4, 6), look: MODULES[1], fov: 50, via: at(-418, 7, 8), pose: "point" },
   { id: "e4-c", sx: 0, stand: null, episode: 3, kind: "panel", pos: at(-456, -5, 7), look: MODULES[2], fov: 50, via: at(-443, -6, 5), pose: "idle" },
@@ -78,9 +80,9 @@ export const SHOTS: Shot[] = [
   ...PROJECT_SITES.map((p, i): Shot => ({ id: `e5-p${i}`, sx: p.side * 0.2, stand: null, episode: 4, kind: "panel", pos: around(p.subject, -p.side * 7, 1.5, 17), look: p.subject, fov: 48, pose: i % 2 ? "idle" : "point" })),
   { id: "e5-all", sx: 0, stand: [0,0.48], episode: 4, kind: "title", pos: at(-566, 0, 36), look: at(-645, 0, 0), fov: 64, via: at(-610, 0, 30), ease: "glide", pose: "idle" },
   // 6. What I bring: crane up through the cloud bank into four connected islands
-  { id: "e6-intro", sx: 0, stand: null, episode: 5, kind: "title", pos: at(-722, 0, 10), look: at(-776, 0, 7), fov: 58, via: at(-694, 0, 30), ease: "travel", pose: "cheer" },
+  { id: "e6-intro", sx: 0, sy: 0.13, stand: null, episode: 5, kind: "title", pos: at(-722, 0, 10), look: at(-776, 0, 7), fov: 58, via: at(-694, 0, 30), ease: "travel", pose: "cheer" },
   ...FORMS.map((f, i): Shot => ({ id: `e6-f${i}`, sx: i % 2 ? -0.2 : 0.2, stand: null, episode: 5, kind: "panel", pos: around(f, i % 2 ? -5 : 5, 1.5, 17), look: f, fov: 48, pose: i === 3 ? "cheer" : i % 2 ? "point" : "idle" })),
-  { id: "e6-kit", sx: 0, stand: null, episode: 5, kind: "panel", pos: at(-736, 0, 20), look: at(-780, 0, 6), fov: 60, ease: "glide", pose: "idle" },
+  { id: "e6-kit", sx: 0, sy: -0.25, stand: null, episode: 5, kind: "panel", pos: at(-736, 0, 20), look: at(-780, 0, 6), fov: 60, ease: "glide", pose: "idle" },
   // 7. The next arc: through the doorway into sunset, then a slow push towards the portal
   { id: "e7-wide", sx: 0, stand: [0,0.5], episode: 6, kind: "title", pos: at(-840, 0, 5), look: at(-890, 0, 5), fov: 58, via: at(-814, 0, 4.6), ease: "travel", pose: "wave" },
   { id: "e7-end", sx: -0.1, stand: [-0.56,0.82], episode: 6, kind: "panel", pos: at(-862, 0, 3.8), look: at(-892, 0, 4.8), fov: 48, ease: "push", pose: "wave" },
@@ -106,7 +108,7 @@ export function frameFor(shot: Shot, aspect: number): Frame {
     return {
       pos, via, look: shot.look, fov: Math.min(76, shot.fov + 15), shiftX: 0,
       // title shots push the scene down below the heading; panel shots lift it above the reading panel
-      shiftY: shot.kind === "title" ? 0.14 : -0.24,
+      shiftY: shot.id === "e4-intro" ? 0.25 : shot.id === "e6-intro" ? 0.2 : shot.id === "e1-quote" ? 0.38 : shot.kind === "title" ? 0.14 : -0.24,
       // Reading panels fill a phone screen, so the character only appears on title shots
       character: shot.pose && shot.kind === "title" && shot.id !== "e4-intro" ? shot.id === "e1-wide"
         ? { x: 0, feet: -0.5, height: 0.33 } // stands above the opening quote and buttons
@@ -114,10 +116,10 @@ export function frameFor(shot: Shot, aspect: number): Frame {
     };
   }
   // the product city is framed wider so its structures sit between the two panels
-  const pull = shot.episode === 3 && shot.kind === "panel" ? 1.16 : 1;
+  const pull = shot.episode === 3 && shot.kind === "panel" ? 1.26 : 1;
   const pos = shot.look.map((v, i) => v + (shot.pos[i] - v) * pull) as V3;
   return {
-    pos, via, look: shot.look, fov: shot.fov, shiftX: shot.sx, shiftY: 0,
+    pos, via, look: shot.look, fov: shot.fov, shiftX: shot.sx, shiftY: shot.sy ?? 0,
     character: shot.pose && shot.stand ? { x: shot.stand[0], feet: -0.95, height: shot.stand[1] } : null,
   };
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import {
@@ -31,7 +32,7 @@ const CONTRIBUTIONS = [
   { id: "product-strategy", letter: "E", name: "Product ownership", flow: "Requirements → PRDs → Execution → UAT → Deployment" },
 ];
 
-export function Episodes({ onStart, onStudy }: { onStart: () => void; onStudy: (project: number) => void }) {
+export const Episodes = memo(function Episodes({ onStart, onStudy }: { onStart: () => void; onStudy: (project: number) => void }) {
   return (
     <>
       <section id="entry" className="chapter chapter-entry" aria-labelledby="entry-title">
@@ -60,7 +61,7 @@ export function Episodes({ onStart, onStudy }: { onStart: () => void; onStudy: (
           </motion.div>
         </div>
         <div className="intro compose-center middle" data-shot="e1-quote">
-          <Reveal className="intro-body">
+          <Reveal className="intro-body lede">
             <p className="quote">{TAGLINE}</p>
             <p className="narration">{PROFILE.positioning}</p>
           </Reveal>
@@ -104,12 +105,14 @@ export function Episodes({ onStart, onStudy }: { onStart: () => void; onStudy: (
           <>
             <p className="role">{DEALZEBRA_CONTEXT.role} · {DEALZEBRA_CONTEXT.product}</p>
             <p className="company">{DEALZEBRA_CONTEXT.company}</p>
-            <div className="stats stats-flank">
-              {DEALZEBRA_CONTEXT.platformMetrics.map((m) => (
-                <p key={m.label}><b>{m.value}</b>{m.label}<small>{m.disclaimer}</small></p>
-              ))}
-            </div>
           </>
+        }
+        foot={
+          <div className="stats stats-flank">
+            {DEALZEBRA_CONTEXT.platformMetrics.map((m) => (
+              <p key={m.label}><b>{m.value}</b>{m.label}<small>{m.disclaimer}</small></p>
+            ))}
+          </div>
         }
       >
         {CONTRIBUTIONS.map((c) => {
@@ -153,7 +156,7 @@ export function Episodes({ onStart, onStudy }: { onStart: () => void; onStudy: (
           </Beat>
         ))}
         <div className="intro compose-center" data-shot="e5-all">
-          <Reveal className="intro-body">
+          <Reveal className="intro-body lede">
             <p className="quote">Different problems, connected by the same way of building.</p>
           </Reveal>
         </div>
@@ -164,7 +167,7 @@ export function Episodes({ onStart, onStudy }: { onStart: () => void; onStudy: (
         shot="e6-intro"
         layout="compose-flank compose-quartet"
         line="I don't see product, business and engineering as separate worlds. I see them as parts of the same problem-solving process."
-        extra={<ul className="quartet">{VALUE_PILLARS.map((v) => <li key={v.id}>{v.title}</li>)}</ul>}
+        foot={<ul className="quartet">{VALUE_PILLARS.map((v) => <li key={v.id}>{v.title}</li>)}</ul>}
       >
         {VALUE_PILLARS.map((v, i) => (
           <Beat key={v.id} shot={`e6-f${i}`} className={`${i % 2 ? "at-right" : "at-left"} ${i < 2 ? "high" : "low"}`}>
@@ -191,7 +194,7 @@ export function Episodes({ onStart, onStudy }: { onStart: () => void; onStudy: (
 
       <section id="contact" className="chapter chapter-contact" aria-labelledby="contact-title">
         <div className="intro compose-center" data-shot="e7-wide">
-          <Reveal className="intro-body">
+          <Reveal className="intro-body lede">
             <p className="eyebrow">Episode 07</p>
             <h2 id="contact-title">The Next Arc</h2>
             <p className="narration">&ldquo;The next chapter is still being written.&rdquo;</p>
@@ -208,4 +211,4 @@ export function Episodes({ onStart, onStudy }: { onStart: () => void; onStudy: (
       </section>
     </>
   );
-}
+});

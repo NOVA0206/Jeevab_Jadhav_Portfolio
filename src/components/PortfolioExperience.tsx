@@ -14,8 +14,6 @@ import { Episodes } from "@/components/story/Episodes";
 import { GameMenu } from "@/components/story/GameMenu";
 import { EPISODES, episodeNumber, type Pose } from "@/components/story/motion";
 import { useStory } from "@/components/world/story";
-import { OpeningCard } from "@/components/anime/OpeningCard";
-import { PlayGate } from "@/components/anime/PlayGate";
 import { ThemeToggle } from "@/components/anime/ThemeToggle";
 
 const CinematicWorld = dynamic(() => import("@/components/world/CinematicWorld"), { ssr: false });
@@ -53,9 +51,8 @@ export function PortfolioExperience() {
   const compact = useSyncExternalStore(subscribeSmall, () => window.matchMedia(SMALL).matches, () => false);
   const light = useSyncExternalStore(subscribeTheme, () => document.documentElement.dataset.theme === "light", () => false);
   const supported = useSyncExternalStore(never, hasWebGL, () => true);
-  // null = follow the system setting; the visitor's choice overrides it
+  // null = follow the system setting; only the visitor's own use of the pause button overrides it
   const [motionOn, setMotionOn] = useState<boolean | null>(null);
-  const [prefLoaded, setPrefLoaded] = useState(false);
   const [ready, setReady] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [study, setStudy] = useState<number | null>(null);
@@ -64,15 +61,15 @@ export function PortfolioExperience() {
   const bars = useRef<HTMLDivElement>(null);
 
   const calm = motionOn === null ? systemReduced : !motionOn;
-  const askToPlay = prefLoaded && motionOn === null && systemReduced;
   const { store, journey, progress, active } = useStory(calm);
   const locked = menuOpen || study !== null;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const saved = localStorage.getItem("motion");
+      // forget the setting stored by the old start screen, which could leave motion switched off
+      localStorage.removeItem("motion");
+      const saved = localStorage.getItem("motion-choice");
       if (saved) setMotionOn(saved === "on");
-      setPrefLoaded(true);
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
@@ -86,13 +83,29 @@ export function PortfolioExperience() {
 
   useEffect(() => {
     if (calm) return;
-    const lenis = new Lenis({ autoRaf: true, lerp: 0.09 });
+    const lenis = new Lenis({ autoRaf: false, lerp: 0.12 });
     lenisRef.current = lenis;
     return () => {
       lenis.destroy();
       lenisRef.current = null;
     };
   }, [calm]);
+
+  // One frame loop: the 3D director advances smooth scrolling. Until it is running, this stands in
+  const worldDrives = supported && ready && !menuOpen;
+  useEffect(() => {
+    if (worldDrives) {
+      store.lenis = lenisRef.current;
+      return () => {
+        store.lenis = null;
+      };
+    }
+    let frame = requestAnimationFrame(function tick(time) {
+      lenisRef.current?.raf(time);
+      frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [worldDrives, calm, store]);
 
   // The story behind a menu or case study must not scroll
   useEffect(() => {
@@ -106,7 +119,7 @@ export function PortfolioExperience() {
   }, [locked]);
 
   const chooseMotion = (on: boolean) => {
-    localStorage.setItem("motion", on ? "on" : "off");
+    localStorage.setItem("motion-choice", on ? "on" : "off");
     setMotionOn(on);
   };
 
@@ -133,17 +146,16 @@ export function PortfolioExperience() {
   };
   const closeStudy = useCallback(() => setStudy(null), []);
   const onReady = useCallback(() => setReady(true), []);
+  const start = useCallback(() => goTo("person"), [goTo]);
 
   return (
     <MotionConfig reducedMotion={calm ? "always" : "never"}>
-      <OpeningCard play={prefLoaded && !calm} />
-      {askToPlay && <PlayGate onChoose={chooseMotion} />}
       <div inert={locked}>
         {supported ? (
           <>
             <div className="poster" data-hidden={ready} aria-hidden="true" />
             <div className="world" data-ready={ready} aria-hidden="true">
-              <CinematicWorld story={store} veil={veil} bars={bars} calm={calm} light={light} focus={study} compact={compact} onReady={onReady} />
+              <CinematicWorld story={store} veil={veil} bars={bars} calm={calm} light={light} focus={study} compact={compact} paused={menuOpen} onReady={onReady} />
             </div>
             <div ref={veil} className="veil" aria-hidden="true" />
             <div className="world-scrim" aria-hidden="true" />
@@ -172,7 +184,7 @@ export function PortfolioExperience() {
           </div>
         </header>
         <main className="story">
-          <Episodes onStart={() => goTo("person")} onStudy={setStudy} />
+          <Episodes onStart={start} onStudy={setStudy} />
         </main>
       </div>
       <AnimatePresence>{study !== null && <CaseStudy index={study} onClose={closeStudy} />}</AnimatePresence>

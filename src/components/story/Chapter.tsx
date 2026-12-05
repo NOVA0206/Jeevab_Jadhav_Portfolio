@@ -22,17 +22,20 @@ export function Beat({ shot, children, className = "at-left" }: { shot: string; 
   );
 }
 
-export function Chapter({ index, shot, line, extra, layout = "compose-center", children }: { index: number; shot: string; line: string; extra?: ReactNode; layout?: string; children: ReactNode }) {
+export function Chapter({ index, shot, line, extra, foot, layout = "compose-center", children }: { index: number; shot: string; line: string; /** stays with the heading */ extra?: ReactNode; /** sits at the bottom of the screen */ foot?: ReactNode; layout?: string; children: ReactNode }) {
   const episode = EPISODES[index];
   return (
     <section id={episode.id} className={`chapter chapter-${episode.id}`} aria-labelledby={`${episode.id}-title`}>
       <div className={`intro ${layout}`} data-shot={shot}>
         <span className="kanji" aria-hidden="true">第{["一", "二", "三", "四", "五", "六", "七"][index]}話</span>
         <Reveal className="intro-body">
-          <p className="eyebrow">Episode {episodeNumber(index)}</p>
-          <h2 id={`${episode.id}-title`}>{episode.title}</h2>
-          <p className="narration">&ldquo;{line}&rdquo;</p>
-          {extra}
+          <div className="lede">
+            <p className="eyebrow">Episode {episodeNumber(index)}</p>
+            <h2 id={`${episode.id}-title`}>{episode.title}</h2>
+            <p className="narration">&ldquo;{line}&rdquo;</p>
+            {extra}
+          </div>
+          {foot}
         </Reveal>
       </div>
       {children}

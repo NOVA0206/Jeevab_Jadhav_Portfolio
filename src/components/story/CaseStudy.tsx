@@ -12,7 +12,8 @@ export function CaseStudy({ index, onClose }: { index: number; onClose: () => vo
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    close.current?.focus();
+    // focus without scrolling, so the file opens at its beginning
+    close.current?.focus({ preventScroll: true });
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };

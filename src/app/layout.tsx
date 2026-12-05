@@ -13,7 +13,7 @@ const title = Dela_Gothic_One({
 const body = Zen_Kaku_Gothic_New({
   subsets: ["latin"],
   variable: "--font-body",
-  weight: ["400", "700", "900"],
+  weight: ["400", "500", "700", "900"],
   display: "swap",
 });
 
@@ -95,6 +95,9 @@ export default function RootLayout({
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        {/* the two pictures the opening needs first */}
+        <link rel="preload" as="image" href="/anime/scene-1.webp" />
+        <link rel="preload" as="image" href="/anime/hero-wave.webp" />
       </head>
       <body className="bg-bg text-fg antialiased">
         <script
